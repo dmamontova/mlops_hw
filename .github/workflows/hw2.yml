@@ -4,6 +4,11 @@ on:
     branches: [main]
     paths: ['hw2/**', 'k8s/**', 'examples/**', 'check.yaml', 'app/model.py', 'requirements.txt', '.github/workflows/hw2.yml']
   workflow_dispatch:
+    inputs:
+      build_images:
+        description: Build candidate images (pinned release remains unchanged)
+        type: boolean
+        default: false
 permissions:
   contents: read
   packages: write
@@ -20,13 +25,19 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and publish both versioned images
+      - name: Build and publish candidate images
+        if: github.event_name == 'workflow_dispatch' && inputs.build_images
         run: |
           mkdir -p hw2-reports
           for version in 1 2; do
             docker buildx build --platform linux/amd64,linux/arm64 --file hw2/Dockerfile --build-arg MODEL_VERSION="$version" --label org.opencontainers.image.source=https://github.com/${{ github.repository }} --tag ghcr.io/dmamontova/mlops_hw:hw2-v"$version" --tag ghcr.io/dmamontova/mlops_hw:hw2-v"$version"-"$GITHUB_SHA" --push .
             docker buildx imagetools inspect ghcr.io/dmamontova/mlops_hw:hw2-v"$version"-"$GITHUB_SHA" | tee hw2-reports/image-v"$version".txt
           done
+      - name: Inspect pinned release images
+        run: |
+          mkdir -p hw2-reports
+          docker buildx imagetools inspect 'ghcr.io/dmamontova/mlops_hw:hw2-v1@sha256:276fa7d7298ed96794f16f81fb639f68b41a3ad7edd6823d21e9a2b18bb8cde9' | tee hw2-reports/image-v1.txt
+          docker buildx imagetools inspect 'ghcr.io/dmamontova/mlops_hw:hw2-v2@sha256:7f83cec4f851ebe5174f5a65250aa63e477003cf0a728ba3b2eb9a5dec852f39' | tee hw2-reports/image-v2.txt
       - uses: helm/kind-action@v1
         with:
           cluster_name: hw2
@@ -44,7 +55,7 @@ jobs:
         if: always()
         run: |
           mkdir -p hw2-reports
-          kubectl -n hw2-check get all,pvc -o wide > hw2-reports/resources.txt 2>&1 || true
+          kubectl -n hw2-check get all,pvc,endpointslices -o wide > hw2-reports/resources.txt 2>&1 || true
           kubectl -n hw2-check describe hpa inference > hw2-reports/hpa.txt 2>&1 || true
           kubectl -n hw2-check get events --sort-by=.lastTimestamp > hw2-reports/events.txt 2>&1 || true
           kubectl -n hw2-check logs job/model-download > hw2-reports/job.txt 2>&1 || true

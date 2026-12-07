@@ -7,7 +7,7 @@ k apply -f k8s/
 k wait --for=condition=complete job/model-download --timeout=240s
 k rollout status deployment/inference --timeout=300s
 k rollout status deployment/inference-features --timeout=180s
-k run checker --image=ghcr.io/dmamontova/mlops_hw:hw2-v1 --restart=Never --command -- python -c 'import time; time.sleep(3600)'
+k run checker --image=ghcr.io/dmamontova/mlops_hw:hw2-v1@sha256:276fa7d7298ed96794f16f81fb639f68b41a3ad7edd6823d21e9a2b18bb8cde9 --restart=Never --command -- python -c 'import time; time.sleep(3600)'
 k wait --for=condition=Ready pod/checker --timeout=180s
 k cp hw2/check_cluster.py checker:/tmp/check_cluster.py
 check() {
@@ -19,10 +19,29 @@ check() {
   done
   return 1
 }
+ready_ips() {
+  k get pods -l app=inference -o json | python3 -c '
+import json, sys
+pods = json.load(sys.stdin)["items"]
+active = [p for p in pods if not p["metadata"].get("deletionTimestamp")]
+ips = [p["status"]["podIP"] for p in active
+       if p["status"].get("podIP") and any(c["type"] == "Ready" and c["status"] == "True"
+       for c in p["status"].get("conditions", []))]
+if len(active) != 2 or len(ips) != 2 or len(active) != len(pods):
+    sys.exit(1)
+print(" ".join(ips))'
+}
 check_release() {
-  local name=$1 version=$2 ip
+  local name=$1 version=$2 ip ips="" attempt
+  # rollout status can complete while old Pods are still terminating.
+  for attempt in $(seq 1 60); do
+    if ips=$(ready_ips); then break; fi
+    sleep 2
+  done
+  test -n "$ips"
+  echo "Current Ready Pod IPs: $ips"
   check service "$name" "$version"
-  for ip in $(k get pods -l app=inference -o jsonpath='{.items[*].status.podIP}'); do
+  for ip in $ips; do
     check service "$name" "$version" "$ip"
   done
 }
@@ -39,25 +58,23 @@ python hw2/check_cluster.py service house-price 1 127.0.0.1
 kill "$forward_pid"
 wait "$forward_pid" || true
 trap - EXIT
-for ip in $(k get pods -l app=inference -o jsonpath='{.items[*].status.podIP}'); do
-  check service house-price 1 "$ip"
-done
+check_release house-price 1
 echo 'PASS: DNS, metadata and inference on both replicas'
 pod=$(k get pods -l app=inference -o jsonpath='{.items[0].metadata.name}')
 k delete pod "$pod"
 k rollout status deployment/inference --timeout=300s
 k wait --for=condition=Ready pod -l app=inference --timeout=180s
-check service house-price 1
+check_release house-price 1
 test "$(k get job model-download -o jsonpath='{.status.succeeded}')" = 1
 echo 'PASS: pod recovery with existing PVC'
 k patch configmap inference-config --type merge -p '{"data":{"MODEL_NAME":"renamed-price"}}'
 k rollout restart deployment/inference
 k rollout status deployment/inference --timeout=300s
-check service renamed-price 1
+check_release renamed-price 1
 k patch configmap inference-config --type merge -p '{"data":{"MODEL_NAME":"house-price"}}'
 k rollout restart deployment/inference
 k rollout status deployment/inference --timeout=300s
-k set image deployment/inference inference=ghcr.io/dmamontova/mlops_hw:hw2-v2
+k set image deployment/inference inference=ghcr.io/dmamontova/mlops_hw:hw2-v2@sha256:7f83cec4f851ebe5174f5a65250aa63e477003cf0a728ba3b2eb9a5dec852f39
 k rollout status deployment/inference --timeout=300s
 check_release house-price 2
 k rollout undo deployment/inference
@@ -92,8 +109,9 @@ k get hpa inference
 echo 'PASS: HPA scaled to 3 Ready replicas'
 # Stop the traffic explicitly by a file flag.
 k exec checker -- touch /tmp/stop-load
-wait "$load_pid" || true
+wait "$load_pid"
 cat /tmp/hw2-load.log
+grep -Eq 'Successful load requests: [1-9][0-9]*' /tmp/hw2-load.log
 scaled=0
 for i in $(seq 1 60); do
   if [ "$(k get deployment inference -o jsonpath='{.status.readyReplicas}')" = 2 ] && [ "$(k get deployment inference -o jsonpath='{.spec.replicas}')" = 2 ]; then scaled=1; break; fi

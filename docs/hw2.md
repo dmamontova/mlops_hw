@@ -5,7 +5,7 @@
 ## Обновление и откат
 
 ```bash
-kubectl -n mlops-hw2 set image deployment/inference inference=ghcr.io/dmamontova/mlops_hw:hw2-v2
+kubectl -n mlops-hw2 set image deployment/inference inference=ghcr.io/dmamontova/mlops_hw:hw2-v2@sha256:7f83cec4f851ebe5174f5a65250aa63e477003cf0a728ba3b2eb9a5dec852f39
 kubectl -n mlops-hw2 rollout status deployment/inference
 kubectl -n mlops-hw2 rollout undo deployment/inference
 kubectl -n mlops-hw2 rollout status deployment/inference
