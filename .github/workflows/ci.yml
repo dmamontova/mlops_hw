@@ -1,0 +1,81 @@
+name: Build, test and publish OIP service
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux amd64 image
+        run: docker build --platform linux/amd64 --label org.opencontainers.image.source=https://github.com/${{ github.repository }} -t hw1:ci .
+      - name: Check image size and dependencies
+        run: |
+          mkdir -p reports
+          size=$(docker image inspect hw1:ci --format '{{.Size}}')
+          test "$size" -lt 1000000000
+          echo "$size" > reports/local-image-size.txt
+          docker run --rm hw1:ci python -m pip list --format=json > reports/python-packages.json
+          docker run --rm hw1:ci python -m pip check
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: hw1:ci
+          format: spdx-json
+          output-file: reports/sbom.spdx.json
+          upload-artifact: false
+      - name: Start and verify service without external network access
+        run: |
+          docker network create --internal hw1-test
+          docker run -d --name hw1 --network hw1-test --cpus=4 --memory=16g --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m -v "$PWD/tests/check_http.py:/check_http.py:ro" hw1:ci
+          for i in $(seq 1 30); do
+            if docker exec hw1 python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v2/health/ready',timeout=1)"; then break; fi
+            sleep 1
+          done
+          docker exec hw1 python /check_http.py
+          docker restart hw1
+          for i in $(seq 1 30); do
+            if docker exec hw1 python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v2/health/ready',timeout=1)"; then break; fi
+            sleep 1
+          done
+          docker exec hw1 python /check_http.py
+          docker rm -f hw1
+          docker run -d --name hw1 --cpus=4 --memory=16g -p 127.0.0.1:8000:8000 hw1:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/v2/health/ready && break; sleep 1; done
+          python tests/check_http.py
+      - name: Load test
+        env:
+          BENCHMARK_LIMITS: 4 CPU, 16 GiB RAM (Docker)
+        run: |
+          python scripts/benchmark.py
+          docker stats --no-stream hw1 > reports/docker-stats-after.txt
+          cat reports/load.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Logs
+        if: always()
+        run: docker logs hw1 > reports/container.log 2>&1 || true
+      - name: Publish tested image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag hw1:ci "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          docker buildx imagetools inspect --raw "$image:$GITHUB_SHA" > reports/registry-manifest.json
+          python -c 'import json; d=json.load(open("reports/registry-manifest.json")); size=sum(x["size"] for x in d["layers"])+d["config"]["size"]; print(size); assert size < 1000000000' > reports/registry-size.txt
+          docker tag hw1:ci "$image:latest"
+          docker push "$image:latest"
+          docker buildx imagetools inspect "$image:$GITHUB_SHA" | tee reports/registry-image.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hw1-evidence
+          path: reports/
