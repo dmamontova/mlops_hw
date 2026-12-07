@@ -12,6 +12,18 @@ k wait --for=condition=Ready pod/checker --timeout=180s
 k cp hw2/check_cluster.py checker:/tmp/check_cluster.py
 check() { k exec checker -- python /tmp/check_cluster.py "$@"; }
 check service house-price 1
+test "$(k get deployment inference -o jsonpath='{.status.readyReplicas}')" = 2
+k port-forward svc/inference 8000:8000 > /tmp/hw2-port-forward.log 2>&1 &
+forward_pid=$!
+trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
+for i in $(seq 1 30); do
+  if curl -fsS http://127.0.0.1:8000/v2/health/ready >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+python hw2/check_cluster.py service house-price 1 127.0.0.1
+kill "$forward_pid"
+wait "$forward_pid" || true
+trap - EXIT
 for ip in $(k get pods -l app=inference -o jsonpath='{.items[*].status.podIP}'); do
   check service house-price 1 "$ip"
 done
@@ -63,8 +75,7 @@ done
 test "$scaled" = 1
 k get hpa inference
 echo 'PASS: HPA scaled to 3 Ready replicas'
-k exec checker -- pkill -f '^python /tmp/check_cluster.py load$' || true
-# Stop the traffic explicitly by a file flag even if pkill is absent.
+# Stop the traffic explicitly by a file flag.
 k exec checker -- touch /tmp/stop-load
 wait "$load_pid" || true
 cat /tmp/hw2-load.log

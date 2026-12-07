@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import math
@@ -21,7 +22,13 @@ log = logging.getLogger('uvicorn.error')
 
 @asynccontextmanager
 async def lifespan(app):
-    app.state.model = Model(Path(os.environ.get('MODEL_PATH', os.environ.get('MODEL_DIR', 'artifacts'))))
+    model_path = Path(os.environ.get('MODEL_PATH', os.environ.get('MODEL_DIR', 'artifacts')))
+    # The Job may still be populating the volume when the Pod starts.
+    for _ in range(100):
+        if all((model_path / name).is_file() for name in ('config.json', 'model.safetensors')):
+            break
+        await asyncio.sleep(1)
+    app.state.model = Model(model_path)
     app.state.model.predict([[80.,1.,0.]])
     yield
     app.state.model = None

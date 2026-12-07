@@ -38,6 +38,7 @@ jobs:
           kubectl auth can-i '*' '*' --all-namespaces | grep -qx yes
       - name: Test deployment, recovery, rollout, database and HPA
         run: |
+          set -o pipefail
           bash hw2/test_cluster.sh | tee hw2-reports/checks.txt
       - name: Diagnostics
         if: always()
