@@ -70,12 +70,37 @@ jobs:
           docker tag hw1:ci "$image:$GITHUB_SHA"
           docker push "$image:$GITHUB_SHA"
           docker buildx imagetools inspect --raw "$image:$GITHUB_SHA" > reports/registry-manifest.json
-          python -c 'import json; d=json.load(open("reports/registry-manifest.json")); size=sum(x["size"] for x in d["layers"])+d["config"]["size"]; print(size); assert size < 1000000000' > reports/registry-size.txt
+          python - "$image" <<'PY' | tee reports/registry-size.txt
+          import json, subprocess, sys
+          from pathlib import Path
+          image = sys.argv[1]
+          manifest = json.loads(Path("reports/registry-manifest.json").read_text())
+          if "manifests" in manifest:
+              matches = [m for m in manifest["manifests"]
+                         if m.get("platform", {}).get("os") == "linux"
+                         and m.get("platform", {}).get("architecture") == "amd64"]
+              if len(matches) != 1:
+                  raise SystemExit("Expected exactly one linux/amd64 image manifest")
+              raw = subprocess.check_output(
+                  ["docker", "buildx", "imagetools", "inspect", "--raw",
+                   image + "@" + matches[0]["digest"]], text=True)
+              Path("reports/registry-platform-manifest.json").write_text(raw)
+              manifest = json.loads(raw)
+          size = sum(layer["size"] for layer in manifest["layers"]) + manifest["config"]["size"]
+          print(size)
+          if size >= 1_000_000_000:
+              raise SystemExit("Registry image exceeds size limit")
+          PY
           docker tag hw1:ci "$image:latest"
           docker push "$image:latest"
           docker buildx imagetools inspect "$image:$GITHUB_SHA" | tee reports/registry-image.txt
+          # Verify public access without using the publishing credentials.
+          anonymous_config=$(mktemp -d)
+          DOCKER_CONFIG="$anonymous_config" docker pull --platform linux/amd64 "$image:$GITHUB_SHA"
+          rm -rf "$anonymous_config"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: hw1-evidence
           path: reports/
+          overwrite: true
