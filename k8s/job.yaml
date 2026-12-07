@@ -1,0 +1,46 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: model-download
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        shared-model: inference-data
+    spec:
+      restartPolicy: OnFailure
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  shared-model: inference-data
+              topologyKey: kubernetes.io/hostname
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: model-download
+          image: ghcr.io/dmamontova/mlops_hw:hw2-v1
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/app/populate_model.py"]
+          env:
+            - name: MODEL_PATH
+              valueFrom:
+                configMapKeyRef:
+                  name: inference-config
+                  key: MODEL_PATH
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          volumeMounts:
+            - name: model-data
+              mountPath: /models
+      volumes:
+        - name: model-data
+          persistentVolumeClaim:
+            claimName: inference-data

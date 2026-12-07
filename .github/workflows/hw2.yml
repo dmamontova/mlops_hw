@@ -1,0 +1,56 @@
+name: HW2 - Build images and test Kubernetes
+on:
+  push:
+    branches: [main]
+    paths: ['hw2/**', 'k8s/**', 'examples/**', 'check.yaml', 'app/model.py', 'requirements.txt', '.github/workflows/hw2.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish both versioned images
+        run: |
+          mkdir -p hw2-reports
+          for version in 1 2; do
+            docker buildx build --platform linux/amd64,linux/arm64 --file hw2/Dockerfile --build-arg MODEL_VERSION="$version" --label org.opencontainers.image.source=https://github.com/${{ github.repository }} --tag ghcr.io/dmamontova/mlops_hw:hw2-v"$version" --tag ghcr.io/dmamontova/mlops_hw:hw2-v"$version"-"$GITHUB_SHA" --push .
+            docker buildx imagetools inspect ghcr.io/dmamontova/mlops_hw:hw2-v"$version"-"$GITHUB_SHA" | tee hw2-reports/image-v"$version".txt
+          done
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: hw2
+      - name: Install Metrics Server
+        run: |
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.7.2/components.yaml
+          kubectl -n kube-system patch deployment metrics-server --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s
+          kubectl auth can-i '*' '*' --all-namespaces | grep -qx yes
+      - name: Test deployment, recovery, rollout, database and HPA
+        run: |
+          bash hw2/test_cluster.sh | tee hw2-reports/checks.txt
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p hw2-reports
+          kubectl -n hw2-check get all,pvc -o wide > hw2-reports/resources.txt 2>&1 || true
+          kubectl -n hw2-check describe hpa inference > hw2-reports/hpa.txt 2>&1 || true
+          kubectl -n hw2-check get events --sort-by=.lastTimestamp > hw2-reports/events.txt 2>&1 || true
+          kubectl -n hw2-check logs job/model-download > hw2-reports/job.txt 2>&1 || true
+          kubectl -n hw2-check logs -l app=inference --tail=100 > hw2-reports/inference.txt 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hw2-evidence
+          path: hw2-reports/
+          overwrite: true

@@ -1,0 +1,21 @@
+{
+  "id": "hw2-db",
+  "parameters": {
+    "feature_id": "1"
+  },
+  "inputs": [
+    {
+      "name": "features",
+      "datatype": "FP32",
+      "shape": [
+        1,
+        3
+      ],
+      "data": [
+        80,
+        1,
+        0
+      ]
+    }
+  ]
+}

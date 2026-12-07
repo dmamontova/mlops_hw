@@ -2,7 +2,9 @@ name: Build, test and publish OIP service
 on:
   push:
     branches: [main]
+    paths: ['app/**', 'scripts/**', 'tests/**', 'Dockerfile', 'requirements.txt', '.dockerignore']
   pull_request:
+    paths: ['app/**', 'scripts/**', 'tests/**', 'Dockerfile', 'requirements.txt', '.dockerignore']
   workflow_dispatch:
 permissions:
   contents: read

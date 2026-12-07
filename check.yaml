@@ -1,0 +1,22 @@
+transport: http
+port: 8000
+request_path: examples/infer.json
+model_name: house-price
+extras:
+  rollout:
+    image: ghcr.io/dmamontova/mlops_hw:hw2-v2
+    version: "2"
+  hpa:
+    min_replicas: 2
+    max_replicas: 3
+  database:
+    type: redis
+    service: inference-features
+    port: 6379
+    secret: inference-db
+    username_key: username
+    password_key: password
+    request_path: examples/infer-db.json
+    feature_key: "feature:1"
+    initial_value: "[80,1,0]"
+    updated_value: "[100,1,0]"

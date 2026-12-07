@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inference-features
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inference-features
+  template:
+    metadata:
+      labels:
+        app: inference-features
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4.2-alpine
+          ports:
+            - containerPort: 6379
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: username
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: password
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              # Use hashed ACL passwords so special characters in credentials are safe.
+              hash=$(printf '%s' "$DB_PASSWORD" | sha256sum | cut -d ' ' -f1)
+              if [ "$DB_USER" = default ]; then
+                printf 'user default on #%s ~* +@all\n' "$hash" > /tmp/users.acl
+              else
+                printf 'user default off\nuser %s on #%s ~* +@all\n' "$DB_USER" "$hash" > /tmp/users.acl
+              fi
+              redis-server --aclfile /tmp/users.acl --save "" --appendonly no &
+              pid=$!
+              trap 'kill "$pid"; wait "$pid"' TERM INT
+              export REDISCLI_AUTH="$DB_PASSWORD"
+              until redis-cli --user "$DB_USER" ping | grep -q PONG; do sleep 1; done
+              redis-cli --user "$DB_USER" SET feature:1 '[80,1,0]' NX
+              wait "$pid"
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-ec", "REDISCLI_AUTH=\"$DB_PASSWORD\" redis-cli --user \"$DB_USER\" GET feature:1 | grep -q ."]
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inference-features
+spec:
+  type: ClusterIP
+  selector:
+    app: inference-features
+  ports:
+    - port: 6379
+      targetPort: 6379

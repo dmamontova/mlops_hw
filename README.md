@@ -60,3 +60,36 @@ GitHub Actions автоматически собирает образ, форм�
 python3 tests/check_http.py
 python3 scripts/benchmark.py
 ```
+
+## ДЗ № 2. Kubernetes
+
+Модель и API из первого задания разворачиваются в Kubernetes. Две реплики сервиса используют общий том с файлами модели. Имя модели и путь передаются через ConfigMap. Реализованы HPA, обновление и откат версии, а также тестовая база признаков Redis.
+
+Манифесты находятся в `k8s/`, примеры запросов — в `examples/`, параметры проверки — в `check.yaml`.
+
+### Запуск
+
+Нужен Kubernetes-кластер с правами администратора, StorageClass по умолчанию и Metrics Server для HPA.
+
+```bash
+kubectl auth can-i '*' '*' --all-namespaces
+kubectl create namespace mlops-hw2
+kubectl -n mlops-hw2 apply -f k8s/
+kubectl -n mlops-hw2 wait --for=condition=complete job/model-download --timeout=180s
+kubectl -n mlops-hw2 rollout status deployment/inference --timeout=300s
+kubectl -n mlops-hw2 get pods,pvc,svc,hpa
+kubectl -n mlops-hw2 port-forward svc/inference 8000:8000
+```
+
+В другом терминале:
+
+```bash
+curl -fsS http://localhost:8000/v2/models/house-price
+curl -fsS http://localhost:8000/v2/models/house-price/infer -H 'Content-Type: application/json' -d @examples/infer.json
+```
+
+PVC использует ReadWriteOnce, поэтому Job и реплики располагаются на одном узле. Job переносит проверенные оригинальные веса HF из образа на PVC; сервис читает только этот том.
+
+### Дополнительные задания
+
+Инструкция по проверке обновления, HPA и базы признаков: [docs/hw2.md](docs/hw2.md).
