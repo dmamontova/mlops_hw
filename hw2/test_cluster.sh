@@ -10,7 +10,22 @@ k rollout status deployment/inference-features --timeout=180s
 k run checker --image=ghcr.io/dmamontova/mlops_hw:hw2-v1 --restart=Never --command -- python -c 'import time; time.sleep(3600)'
 k wait --for=condition=Ready pod/checker --timeout=180s
 k cp hw2/check_cluster.py checker:/tmp/check_cluster.py
-check() { k exec checker -- python /tmp/check_cluster.py "$@"; }
+check() {
+  # Deployment availability can precede Service endpoint propagation.
+  for attempt in $(seq 1 6); do
+    if k exec checker -- python /tmp/check_cluster.py "$@"; then return 0; fi
+    echo "Check $*: attempt $attempt failed"
+    if [ "$attempt" -lt 6 ]; then sleep 3; fi
+  done
+  return 1
+}
+check_release() {
+  local name=$1 version=$2 ip
+  check service "$name" "$version"
+  for ip in $(k get pods -l app=inference -o jsonpath='{.items[*].status.podIP}'); do
+    check service "$name" "$version" "$ip"
+  done
+}
 check service house-price 1
 test "$(k get deployment inference -o jsonpath='{.status.readyReplicas}')" = 2
 k port-forward svc/inference 8000:8000 > /tmp/hw2-port-forward.log 2>&1 &
@@ -44,10 +59,10 @@ k rollout restart deployment/inference
 k rollout status deployment/inference --timeout=300s
 k set image deployment/inference inference=ghcr.io/dmamontova/mlops_hw:hw2-v2
 k rollout status deployment/inference --timeout=300s
-check service house-price 2
+check_release house-price 2
 k rollout undo deployment/inference
 k rollout status deployment/inference --timeout=300s
-check service house-price 1
+check_release house-price 1
 echo 'PASS: ConfigMap rename, rolling update and rollback'
 # Verify changed credentials instead of relying on the example Secret.
 k patch secret inference-db --type merge -p '{"stringData":{"username":"temporary-check","password":"temporary-check-password"}}'
