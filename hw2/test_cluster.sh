@@ -88,6 +88,8 @@ k patch secret inference-db --type merge -p '{"stringData":{"username":"temporar
 k rollout restart deployment/inference-features deployment/inference
 k rollout status deployment/inference-features --timeout=180s
 k rollout status deployment/inference --timeout=300s
+# Wait for the old replicas to exit before testing the rotated credentials.
+check_release house-price 1
 check db 5
 k exec deployment/inference-features -- sh -ec 'REDISCLI_AUTH="$DB_PASSWORD" redis-cli --user "$DB_USER" SET feature:1 "[8,30,6,1,900,2.5,37,-122]"'
 check db 8
