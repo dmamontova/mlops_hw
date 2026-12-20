@@ -4,17 +4,19 @@
 
 ## ДЗ № 1. Сервис инференса
 
-Сервис предсказывает медианную стоимость жилья в районе Калифорнии в долларах США. Для инференса используется [готовая MLP с Hugging Face](https://huggingface.co/shalev396/california-housing/tree/3b04cdba5f8f9433bb135dfc3be2ef5c64ff5179). Данные California Housing включают 20 640 районов из переписи 1990 года. Модель подходит для учебных экспериментов, оценивать по ней современные цены нельзя.
+Сервис оценивает медианную стоимость жилья в выбранном районе Калифорнии. Прогноз выражен в долларах США. Для инференса используется [готовая MLP с Hugging Face](https://huggingface.co/shalev396/california-housing/tree/3b04cdba5f8f9433bb135dfc3be2ef5c64ff5179). Данные California Housing включают 20 640 районов из переписи 1990 года. Модель воспроизводит цены того времени.
 
-Нейросеть содержит 44 289 обучаемых параметров. Архитектура — 11 → 256 → 128 → 64 → 1. После трёх скрытых слоёв применяется ReLU. На этапе инференса dropout отключён. Из двух моделей в репозитории автора загружается только MLP.
+Нейросеть содержит 44 289 обучаемых параметров. Архитектура — 11 → 256 → 128 → 64 → 1. После каждого скрытого слоя применяется ReLU. На этапе инференса dropout отключён. Из двух моделей в репозитории автора загружается только MLP.
 
-При сборке Docker-образа скрипт скачивает оригинальные веса Safetensors и конфигурацию из закреплённой ревизии. Средние значения и масштабы из `scaler.joblib` сохранены в [scaler.json](app/scaler.json). Контрольные суммы всех трёх файлов проверяются при загрузке. Сервис работает автономно. Для вычислений используются Python 3.12 и `math.sumprod`, для HTTP API — FastAPI и Uvicorn.
+При сборке Docker-образа скрипт скачивает оригинальные веса Safetensors и конфигурацию из закреплённой ревизии. Средние значения и стандартные отклонения из [scaler.joblib](https://huggingface.co/shalev396/california-housing/blob/3b04cdba5f8f9433bb135dfc3be2ef5c64ff5179/scaler.joblib) сохранены в [scaler.json](app/scaler.json). Контрольные суммы всех трёх файлов проверяются при загрузке. Сервис работает автономно. Для вычислений используются Python 3.12 и `math.sumprod`, для HTTP API — FastAPI и Uvicorn.
 
 ### Запуск
 
+Образ для Linux amd64 доступен без авторизации. Размер в реестре — 48,78 МБ.
+
 ```bash
-docker pull ghcr.io/dmamontova/mlops_hw:latest
-docker run --rm --platform linux/amd64 -p 8000:8000 ghcr.io/dmamontova/mlops_hw:latest
+docker pull --platform linux/amd64 ghcr.io/dmamontova/mlops_hw:4b56d31c53cfa28ad51cc4254e5743536d1acbec
+docker run --rm --platform linux/amd64 -p 8000:8000 ghcr.io/dmamontova/mlops_hw:4b56d31c53cfa28ad51cc4254e5743536d1acbec
 ```
 
 Имя модели — `house-price`, версия — `1`, порт — `8000`.
@@ -32,9 +34,9 @@ HTTP API реализует [Open Inference Protocol V2](https://github.com/kser
 | GET | /v2/models/house-price/ready |
 | POST | /v2/models/house-price/infer |
 
-Для маршрутов модели также поддерживается указание версии через /versions/1.
+Для маршрутов модели также поддерживается указание версии через `/versions/1`.
 
-Вход `features` имеет тип FP32 и форму `[N, 8]`. Выход `price` имеет тип FP32 и форму `[N, 1]`. Пакет может содержать от 1 до 4096 районов. В метаданных переменный размер пакета обозначен как −1.
+Тензоры `features` и `price` имеют тип FP32. Форма входа — `[N, 8]`, выхода — `[N, 1]`. Пакет может содержать от 1 до 4096 районов. В метаданных переменный размер пакета обозначен как −1.
 
 | № | Признак | Содержание |
 |---|---|---|
@@ -47,7 +49,7 @@ HTTP API реализует [Open Inference Protocol V2](https://github.com/kser
 | 7 | Latitude | Широта |
 | 8 | Longitude | Долгота |
 
-Чтобы воспроизвести порядок столбцов при обучении, сервис добавляет `AveRooms`, `AveBedrms / AveRooms` и `AveOccup`, затем стандартизирует все 11 столбцов. При `AveRooms <= 0` сервис подставляет среднее число комнат из обучающей выборки. Это расширение для произвольных числовых входов. В исходном коде автора такие значения отклоняются. Отрицательный прогноз ограничивается нулём, затем результат умножается на 100 000 для перевода в доллары.
+Чтобы воспроизвести порядок столбцов при обучении, сервис добавляет `AveRooms`, `AveBedrms / AveRooms` и `AveOccup`, затем стандартизирует все 11 столбцов. При `AveRooms <= 0` сервис подставляет среднее число комнат из обучающей выборки. Так сервис обрабатывает числовые входы за пределами обучающей выборки. Исходная реализация отклоняет такие значения. Отрицательный прогноз ограничивается нулём, затем результат умножается на 100 000 для перевода в доллары.
 
 ### Пример запроса
 
@@ -63,7 +65,11 @@ curl -X POST http://localhost:8000/v2/models/house-price/infer \
 
 GitHub Actions автоматически собирает образ, формирует SBOM, проверяет размер, запускает тесты API и нагрузочное тестирование, затем публикует образ в GHCR.
 
-В [HTTP-тестах](tests/check_http.py) проверяются метаданные, контрольные прогнозы PyTorch, форма пакета, 250 случайных корректных запросов и 24 ошибочных случая. [Отчёт о нагрузочном тестировании](docs/load-test.md).
+В [HTTP-тестах](tests/check_http.py) проверяются метаданные, контрольные прогнозы PyTorch, форма пакета, 250 случайных корректных запросов и 24 ошибочных случая. В нагрузочном тесте Docker-контейнер обработал 24 547 запросов без ошибок.
+
+- [Проверка ДЗ1 в GitHub Actions](https://github.com/dmamontova/mlops_hw/actions/runs/50650919176)
+- [Отчёт о нагрузочном тестировании](docs/load-test.md)
+- [SBOM, метрики, логи и манифесты](https://github.com/dmamontova/mlops_hw/actions/runs/50650919176/artifacts/17376670505)
 
 Для повторной проверки запущенного сервиса выполните две команды.
 
@@ -76,10 +82,11 @@ python3 scripts/benchmark.py
 
 На 4 128 тестовых районах получены R² = 0,79472, MAE = 34 872,88 доллара и RMSE = 51 864,96 доллара. Максимальное расхождение прогнозов сервиса и PyTorch на одинаковых входах FP32 составило 0,0625 доллара. Эта величина характеризует точность воспроизведения вычислений. MAE и RMSE измеряют ошибку относительно фактических цен.
 
-Для воспроизведения сравнения из корня проекта в отдельном окружении Python 3.12 можно выполнить команды ниже. PyTorch и NumPy используются только для этой проверки и в образы не входят. Скрипт воспроизводит разбиение данных с `random_state=42` и проверяет параметры стандартизации по 14 035 обучающим районам.
+Скрипт [compare_pytorch.py](tests/compare_pytorch.py) воспроизводит разбиение данных с `random_state=42` и проверяет параметры стандартизации по 14 035 обучающим районам. PyTorch и NumPy нужны только для этой проверки и в образы не входят. Команды для Linux выполняются из корня проекта в отдельном окружении Python 3.12.
 
 ```bash
-python -m pip install safetensors==0.5.3 numpy==2.3.5 torch==2.8.0
+python -m pip install safetensors==0.5.3 numpy==2.3.5
+python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
 python scripts/download_model.py
 python -m tests.compare_pytorch
 ```
@@ -92,16 +99,16 @@ python -m tests.compare_pytorch
 
 ### Запуск
 
-Нужен Kubernetes-кластер с правами администратора, StorageClass по умолчанию и Metrics Server для HPA.
+Нужен Kubernetes-кластер с правами администратора, StorageClass по умолчанию и Metrics Server для HPA. В примере для MLP создаётся новое пространство имён. Если в кластере осталась предыдущая версия домашнего задания, её том и Job останутся без изменений.
 
 ```bash
 kubectl auth can-i '*' '*' --all-namespaces
-kubectl create namespace mlops-hw2
-kubectl -n mlops-hw2 apply -f k8s/
-kubectl -n mlops-hw2 wait --for=condition=complete job/model-download --timeout=180s
-kubectl -n mlops-hw2 rollout status deployment/inference --timeout=300s
-kubectl -n mlops-hw2 get pods,pvc,svc,hpa
-kubectl -n mlops-hw2 port-forward svc/inference 8000:8000
+kubectl create namespace mlops-hw2-mlp
+kubectl -n mlops-hw2-mlp apply -f k8s/
+kubectl -n mlops-hw2-mlp wait --for=condition=complete job/model-download --timeout=180s
+kubectl -n mlops-hw2-mlp rollout status deployment/inference --timeout=300s
+kubectl -n mlops-hw2-mlp get pods,pvc,svc,hpa
+kubectl -n mlops-hw2-mlp port-forward svc/inference 8000:8000
 ```
 
 В другом терминале проверьте метаданные и прогноз.
@@ -111,10 +118,13 @@ curl -fsS http://localhost:8000/v2/models/house-price
 curl -fsS http://localhost:8000/v2/models/house-price/infer -H 'Content-Type: application/json' -d @examples/infer.json
 ```
 
-PVC использует ReadWriteOnce, поэтому Job и реплики располагаются на одном узле. Job переносит проверенные оригинальные веса HF из образа на PVC. Сервис читает только этот том.
+PVC использует режим `ReadWriteOnce`, поэтому Job и реплики располагаются на одном узле. Job копирует проверенные веса, конфигурацию и параметры нормализации из образа на PVC. Обе реплики читают файлы с этого тома.
 
 ### Дополнительные задания
 
-См. [инструкцию по проверке обновления, HPA и базы признаков](docs/hw2.md).
+[Проверка в Kind](https://github.com/dmamontova/mlops_hw/actions/runs/50651486756) подтвердила работу обеих реплик, восстановление после удаления Pod, смену имени модели, обновление и откат, чтение из Redis и масштабирование 2 → 3 → 2. Обе версии образа опубликованы для Linux amd64 и arm64.
 
-Полная проверка в отдельном пространстве имён запускается командой `bash hw2/test_cluster.sh`.
+- [Инструкция и результаты проверки ДЗ2](docs/hw2.md)
+- [Логи Kubernetes и сведения об образах](https://github.com/dmamontova/mlops_hw/actions/runs/50651486756/artifacts/17376711816)
+
+Команда `bash hw2/test_cluster.sh` создаёт отдельное пространство имён `hw2-check` и запускает полную проверку. Для повторного запуска это имя должно быть свободно.
