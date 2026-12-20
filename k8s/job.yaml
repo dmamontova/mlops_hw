@@ -21,7 +21,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: model-download
-          image: ghcr.io/dmamontova/mlops_hw:hw2-mlp-v1
+          image: ghcr.io/dmamontova/mlops_hw:hw2-mlp-v1@sha256:81f6d8de4ed0d51dec19103dfd65003a04febb883bc2e5a36eb083467730122c
           imagePullPolicy: IfNotPresent
           command: ["python", "/app/populate_model.py"]
           env:

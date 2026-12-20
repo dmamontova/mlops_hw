@@ -8,7 +8,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from app.model import Model, REPO, REVISION, SAMPLE, verified_bytes
+from app.model import REPO, REVISION, SAMPLE, Model, verified_bytes
 
 base = f'https://huggingface.co/{REPO}/resolve/{REVISION}/'
 path = ROOT / 'artifacts'
