@@ -12,11 +12,12 @@
 
 ### Запуск
 
-Образ для Linux amd64 доступен без авторизации. Размер в реестре — 48,78 МБ.
+Один [образ в GHCR](https://github.com/dmamontova/mlops_hw/pkgs/container/mlops_hw) поддерживает Linux amd64 (48,78 МБ) и Linux arm64 (48,96 МБ). Для скачивания не нужна авторизация. Docker выбирает архитектуру автоматически. На Mac с Apple Silicon используется arm64. Если ранее в терминале задавали `DOCKER_DEFAULT_PLATFORM=linux/amd64`, сначала выполните `unset DOCKER_DEFAULT_PLATFORM`.
+
+Для запуска зафиксированной версии выполните команду ниже. Тег `latest` также поддерживает обе архитектуры.
 
 ```bash
-docker pull --platform linux/amd64 ghcr.io/dmamontova/mlops_hw:4b56d31c53cfa28ad51cc4254e5743536d1acbec
-docker run --rm --platform linux/amd64 -p 8000:8000 ghcr.io/dmamontova/mlops_hw:4b56d31c53cfa28ad51cc4254e5743536d1acbec
+docker run --rm --name mlops-hw1 -p 127.0.0.1:8000:8000 ghcr.io/dmamontova/mlops_hw:0f8a3d4fee050f1e6470cf839856405175e916cb
 ```
 
 Имя модели — `house-price`, версия — `1`, порт — `8000`.
@@ -63,15 +64,23 @@ curl -X POST http://localhost:8000/v2/models/house-price/infer \
 
 ### CI/CD и тестирование
 
-GitHub Actions автоматически собирает образ, формирует SBOM, проверяет размер, запускает тесты API и нагрузочное тестирование, затем публикует образ в GHCR.
+GitHub Actions собирает и тестирует каждую версию на процессоре соответствующей архитектуры. Для каждой сборки проверяются зависимости и размер, формируется SBOM и проводится нагрузочное тестирование. После успешной проверки обеих сборок формируется общий индекс. Тег `latest` обновляется после проверки размеров и анонимного скачивания обоих образов.
 
-В [HTTP-тестах](tests/check_http.py) проверяются метаданные, контрольные прогнозы PyTorch, форма пакета, 250 случайных корректных запросов и 24 ошибочных случая. В нагрузочном тесте Docker-контейнер обработал 24 547 запросов без ошибок.
+[HTTP-тесты](tests/check_http.py) проверяют метаданные, контрольные прогнозы PyTorch, пакеты до 4 096 строк, 250 случайных корректных запросов и 24 ошибочных случая. В нагрузочном тесте сервис без ошибок обработал 21 213 запросов на amd64 и 28 141 на arm64.
 
-- [Проверка ДЗ1 в GitHub Actions](https://github.com/dmamontova/mlops_hw/actions/runs/50650919176)
-- [Отчёт о нагрузочном тестировании](docs/load-test.md)
-- [SBOM, метрики, логи и манифесты](https://github.com/dmamontova/mlops_hw/actions/runs/50650919176/artifacts/17376670505)
+- [Проверка ДЗ1 в GitHub Actions](https://github.com/dmamontova/mlops_hw/actions/runs/50655270697)
+- [Нагрузочные тесты и время обработки пакета из 4 096 строк](docs/load-test.md)
+- [SBOM и логи amd64](https://github.com/dmamontova/mlops_hw/actions/runs/50655270697/artifacts/17377947859), [SBOM и логи arm64](https://github.com/dmamontova/mlops_hw/actions/runs/50655270697/artifacts/17377502449), [манифесты и размеры](https://github.com/dmamontova/mlops_hw/actions/runs/50655270697/artifacts/17378031339)
 
-Для повторной проверки запущенного сервиса выполните две команды.
+### Локальная проверка
+
+Запустите Docker и из корня репозитория выполните команду ниже. На компьютере нужны Python 3, Bash и curl. Скрипт определит архитектуру Docker, скачает свежий образ `latest`, создаст временный контейнер на свободном порту и проверит API с таймаутом 10 секунд. После проверки он удалит только созданный им контейнер.
+
+```bash
+bash scripts/check_local.sh
+```
+
+Чтобы проверить конкретную версию, передайте её полное имя с тегом как аргумент скрипта. Если сервис уже запущен на порту 8000, можно протестировать его напрямую и затем запустить нагрузочный тест.
 
 ```bash
 python3 tests/check_http.py
