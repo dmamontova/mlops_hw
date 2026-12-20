@@ -1,14 +1,35 @@
-"""Inference for the original HF linear layer and its preprocessing."""
+"""California Housing MLP inference with the original Safetensors weights."""
+
 import hashlib
 import json
 import math
 import struct
+from itertools import pairwise
 from pathlib import Path
+
 from safetensors import deserialize
 
-REVISION = '9ffd8b983e4c871d9fea6f91068b5f3dda5c0d63'
-WEIGHTS_SHA = '4f87d90c7f81d67c5ce4da4e585bad567d702ff36ebffe9e3e8747fb0f9e93ea'
-FEATURES = ['m2', 'balcon', 'ascensor']
+REPO = 'shalev396/california-housing'
+REVISION = '3b04cdba5f8f9433bb135dfc3be2ef5c64ff5179'
+CHECKSUMS = {
+    'model.safetensors': '9ba86a3eca5919bd6355f6ba81ce720fe507cf48eebcd77095da4d0e37ca0938',
+    'config.json': '54123721e71f830ecf3891fcaffd85c68cf06e68fa66b5b4bb8179924093cf30',
+    'scaler.json': '7721d60d59e59c90625df9831dd3360133878c860611c071a7f4cd783526c787',
+}
+FEATURES = [
+    'MedInc',
+    'HouseAge',
+    'AveRooms',
+    'AveBedrms',
+    'Population',
+    'AveOccup',
+    'Latitude',
+    'Longitude',
+]
+ENGINEERED = ['rooms_per_household', 'bedrooms_per_room', 'population_per_household']
+SAMPLE = [5, 30, 6, 1, 900, 2.5, 37, -122]
+N_FEATURES = len(FEATURES)
+
 
 def f32(value):
     if type(value) not in (int, float):
@@ -21,30 +42,52 @@ def f32(value):
         raise ValueError('FP32 value must be finite')
     return result
 
+
+def verified_bytes(path: Path):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != CHECKSUMS[path.name]:
+        raise ValueError(f'Checksum mismatch for {path.name}')
+    return data
+
+
 class Model:
-    def __init__(self, path: Path, expected_sha=WEIGHTS_SHA):
-        raw = (path / 'model.safetensors').read_bytes()
-        if hashlib.sha256(raw).hexdigest() != expected_sha:
-            raise ValueError('Model checksum mismatch')
-        cfg = json.loads((path / 'config.json').read_text())
-        if cfg['entradas'] != FEATURES:
+    def __init__(self, path: Path):
+        cfg = json.loads(verified_bytes(path / 'config.json'))
+        if cfg['raw_features'] != FEATURES or cfg['features'] != FEATURES + ENGINEERED:
             raise ValueError('Feature order mismatch')
-        self.mean = tuple(map(f32, cfg['normalizacion']['media']))
-        self.std = tuple(map(f32, cfg['normalizacion']['desvio']))
-        if len(self.mean) != 3 or len(self.std) != 3 or min(self.std) <= 0:
-            raise ValueError('Invalid normalization')
-        tensors = dict(deserialize(raw))
+        self.unit = cfg['target_unit_usd']
+        scaler = json.loads(verified_bytes(path / 'scaler.json'))
+        self.mean, self.scale = scaler['mean'], scaler['scale']
+        tensors = dict(deserialize(verified_bytes(path / 'model.safetensors')))
+
         def read(name, shape):
-            t = tensors[name]
+            t = tensors.pop(name)
             if t['dtype'] != 'F32' or t['shape'] != shape:
-                raise ValueError('Invalid tensor metadata')
-            return tuple(map(f32, struct.unpack('<' + 'f' * math.prod(shape), t['data'])))
-        self.weights = read('lineal.weight', [1,3])
-        self.bias = read('lineal.bias', [1])[0]
-        if set(tensors) != {'lineal.weight','lineal.bias'}:
-            raise ValueError('Unexpected model tensors')
+                raise ValueError(f'Invalid tensor {name}')
+            return list(struct.iter_unpack(f'<{shape[-1]}f', t['data']))
+
+        # In eval mode, dropout is disabled. Linear layers have indices 0, 3, 6, 9.
+        widths = [cfg['in_features'], *cfg['hidden_units'], 1]
+        self.layers = []
+        for i, (n_in, n_out) in enumerate(pairwise(widths)):
+            weights = read(f'net.{3 * i}.weight', [n_out, n_in])
+            bias = read(f'net.{3 * i}.bias', [n_out])[0]
+            self.layers.append(list(zip(weights, bias, strict=True)))
+        if tensors:
+            raise ValueError('Unexpected tensors')
+
+    def predict_one(self, row):
+        # A nonpositive room count is outside the training domain. Use the
+        # training mean so the derived ratio is defined for these inputs.
+        if row[2] <= 0:
+            row = list(row)
+            row[2] = self.mean[2]
+        features = [*row, row[2], row[3] / row[2], row[5]]
+        x = [f32((v - m) / s) for v, m, s in zip(features, self.mean, self.scale, strict=True)]
+        # ReLU on the hidden layers and a zero floor on the final price.
+        for layer in self.layers:
+            x = [max(0.0, math.sumprod(w, x) + b) for w, b in layer]
+        return f32(x[0] * self.unit)
 
     def predict(self, rows):
-        # Double precision intermediates prevent avoidable overflow;
-        # input/output use the advertised FP32 representation.
-        return [f32(self.bias + math.fsum(w * ((x-m)/s) for x,m,s,w in zip(row,self.mean,self.std,self.weights))) for row in rows]
+        return [self.predict_one(row) for row in rows]

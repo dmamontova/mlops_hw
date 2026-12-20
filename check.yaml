@@ -4,7 +4,7 @@ request_path: examples/infer.json
 model_name: house-price
 extras:
   rollout:
-    image: ghcr.io/dmamontova/mlops_hw:hw2-v2@sha256:7f83cec4f851ebe5174f5a65250aa63e477003cf0a728ba3b2eb9a5dec852f39
+    image: ghcr.io/dmamontova/mlops_hw:hw2-mlp-v2
     version: "2"
   hpa:
     min_replicas: 2
@@ -18,5 +18,5 @@ extras:
     password_key: password
     request_path: examples/infer-db.json
     feature_key: "feature:1"
-    initial_value: "[80,1,0]"
-    updated_value: "[100,1,0]"
+    initial_value: "[5,30,6,1,900,2.5,37,-122]"
+    updated_value: "[8,30,6,1,900,2.5,37,-122]"

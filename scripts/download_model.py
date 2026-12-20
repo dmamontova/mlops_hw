@@ -1,19 +1,34 @@
-from pathlib import Path
-from urllib.request import urlopen
-import hashlib
+"""Fetch the pinned HF files at build time. The running image works offline."""
+import shutil
 import sys
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from app.model import REVISION, WEIGHTS_SHA
-base=f'https://huggingface.co/K-B21/regresion-casas-pytorch/resolve/{REVISION}/'
-path=Path('artifacts'); path.mkdir(exist_ok=True)
-for name in ('model.safetensors','config.json'):
-    with urlopen(base+name, timeout=60) as response:
-        data=response.read(65537)
-    if len(data)>65536:
-        raise ValueError('Unexpected artifact size')
-    if name.endswith('safetensors') and hashlib.sha256(data).hexdigest()!=WEIGHTS_SHA:
-        raise ValueError('HF checksum mismatch')
-    (path/name).write_bytes(data)
-from app.model import Model
-assert abs(Model(path).predict([[80.,1.,0.]])[0]-148.5)<0.2
-print('Verified HF model:', REVISION)
+import time
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from app.model import Model, REPO, REVISION, SAMPLE, verified_bytes
+
+base = f'https://huggingface.co/{REPO}/resolve/{REVISION}/'
+path = ROOT / 'artifacts'
+path.mkdir(exist_ok=True)
+for name in ('model.safetensors', 'config.json'):
+    target = path / name
+    for attempt in range(3):
+        try:
+            with urlopen(base + name, timeout=60) as response:
+                target.write_bytes(response.read(1024 * 1024))
+            verified_bytes(target)
+            break
+        except (URLError, TimeoutError, ValueError):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+# Numerical export of the original StandardScaler, no pickle loading at runtime.
+shutil.copyfile(ROOT / 'app/scaler.json', path / 'scaler.json')
+value = Model(path).predict([SAMPLE])[0]
+if abs(value - 330648.84) > 0.5:
+    raise ValueError(f'Unexpected MLP prediction: {value}')
+print('Verified HF MLP:', REVISION, value)

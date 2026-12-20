@@ -43,7 +43,7 @@ spec:
               trap 'kill "$pid"; wait "$pid"' TERM INT
               export REDISCLI_AUTH="$DB_PASSWORD"
               until redis-cli --user "$DB_USER" ping | grep -q PONG; do sleep 1; done
-              redis-cli --user "$DB_USER" SET feature:1 '[80,1,0]' NX
+              redis-cli --user "$DB_USER" SET feature:1 '[5,30,6,1,900,2.5,37,-122]' NX
               wait "$pid"
           readinessProbe:
             exec:

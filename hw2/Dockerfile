@@ -13,7 +13,7 @@ ENV MODEL_VERSION=$MODEL_VERSION PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY --from=build /install /usr/local
 COPY --from=build /app/artifacts ./artifacts
-COPY app/model.py app/__init__.py ./app/
+COPY app/model.py app/protocol.py app/__init__.py ./app/
 COPY hw2/app/main.py hw2/app/feature_store.py ./app/
 COPY hw2/populate_model.py ./populate_model.py
 RUN useradd --uid 10001 --create-home app

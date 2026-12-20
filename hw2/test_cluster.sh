@@ -7,7 +7,9 @@ k apply -f k8s/
 k wait --for=condition=complete job/model-download --timeout=240s
 k rollout status deployment/inference --timeout=300s
 k rollout status deployment/inference-features --timeout=180s
-k run checker --image=ghcr.io/dmamontova/mlops_hw:hw2-v1@sha256:276fa7d7298ed96794f16f81fb639f68b41a3ad7edd6823d21e9a2b18bb8cde9 --restart=Never --command -- python -c 'import time; time.sleep(3600)'
+base_image=$(k get deployment inference -o jsonpath='{.spec.template.spec.containers[0].image}')
+rollout_image=$(awk '$1 == "image:" {print $2; exit}' check.yaml)
+k run checker --image="$base_image" --restart=Never --command -- python -c 'import time; time.sleep(3600)'
 k wait --for=condition=Ready pod/checker --timeout=180s
 k cp hw2/check_cluster.py checker:/tmp/check_cluster.py
 check() {
@@ -74,7 +76,7 @@ check_release renamed-price 1
 k patch configmap inference-config --type merge -p '{"data":{"MODEL_NAME":"house-price"}}'
 k rollout restart deployment/inference
 k rollout status deployment/inference --timeout=300s
-k set image deployment/inference inference=ghcr.io/dmamontova/mlops_hw:hw2-v2@sha256:7f83cec4f851ebe5174f5a65250aa63e477003cf0a728ba3b2eb9a5dec852f39
+k set image deployment/inference inference="$rollout_image"
 k rollout status deployment/inference --timeout=300s
 check_release house-price 2
 k rollout undo deployment/inference
@@ -86,9 +88,9 @@ k patch secret inference-db --type merge -p '{"stringData":{"username":"temporar
 k rollout restart deployment/inference-features deployment/inference
 k rollout status deployment/inference-features --timeout=180s
 k rollout status deployment/inference --timeout=300s
-check db 80
-k exec deployment/inference-features -- sh -ec 'REDISCLI_AUTH="$DB_PASSWORD" redis-cli --user "$DB_USER" SET feature:1 "[100,1,0]"'
-check db 100
+check db 5
+k exec deployment/inference-features -- sh -ec 'REDISCLI_AUTH="$DB_PASSWORD" redis-cli --user "$DB_USER" SET feature:1 "[8,30,6,1,900,2.5,37,-122]"'
+check db 8
 echo 'PASS: database credentials from Secret and changed features'
 for i in $(seq 1 60); do
   if k top pods -l app=inference >/dev/null 2>&1; then break; fi
