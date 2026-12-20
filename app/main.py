@@ -2,7 +2,10 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
+from itertools import batched, chain
+from multiprocessing import get_context
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,6 +19,8 @@ from app.protocol import EXTRA, INPUT, OUTPUT, parse
 
 NAME, VERSION = 'house-price', '1'
 MAX_BODY = 2 * 1024 * 1024
+PARALLEL_BATCH = 2048
+WORKERS = 4
 log = logging.getLogger('uvicorn.error')
 
 
@@ -23,8 +28,24 @@ log = logging.getLogger('uvicorn.error')
 async def lifespan(app):
     app.state.model = Model(Path(os.environ.get('MODEL_DIR', 'artifacts')))
     app.state.model.predict([SAMPLE])
-    yield
+    # Processes start lazily on the first large batch and are shared across requests.
+    with ProcessPoolExecutor(max_workers=WORKERS, mp_context=get_context('spawn')) as pool:
+        app.state.pool = pool
+        yield
     app.state.model = None
+
+
+def predict_large(model, pool, rows):
+    # Reuse identical predictions only within this request, preserving input order.
+    keys = list(map(tuple, rows))
+    unique = dict.fromkeys(keys)
+    if len(unique) < PARALLEL_BATCH:
+        prices = model.predict(unique)
+    else:
+        size = (len(unique) + WORKERS - 1) // WORKERS
+        prices = chain.from_iterable(pool.map(model.predict, batched(unique, size)))
+    predictions = dict(zip(unique, prices, strict=True))
+    return [predictions[key] for key in keys]
 
 
 app = FastAPI(title='House price OIP V2', version='1.0.0', lifespan=lifespan)
@@ -98,6 +119,8 @@ async def infer(request: Request, model_name: str, model_version: str | None = N
         rows, rid, wants_output = parse(json.loads(body))
         if len(rows) == 1:
             result = app.state.model.predict(rows)
+        elif len(rows) >= PARALLEL_BATCH:
+            result = await run_in_threadpool(predict_large, app.state.model, app.state.pool, rows)
         else:
             result = await run_in_threadpool(app.state.model.predict, rows)
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:

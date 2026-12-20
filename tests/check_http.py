@@ -1,7 +1,6 @@
 """Black-box OIP checks; no non-standard test dependencies."""
 
 import json
-import math
 import random
 import sys
 import time
@@ -11,6 +10,7 @@ import urllib.request
 BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8000'
 PATH = '/v2/models/house-price'
 SAMPLE = [5, 30, 6, 1, 900, 2.5, 37, -122]
+FP32_MAX = (2**24 - 1) * 2.0**104
 
 
 def req(path, data=None, raw=None):
@@ -44,7 +44,7 @@ def validate(result, n):
     assert result['id'] == 'test-42'
     o = result['outputs'][0]
     assert o['name'] == 'price' and o['datatype'] == 'FP32' and o['shape'] == [n, 1]
-    assert len(o['data']) == n and all(math.isfinite(x) for x in o['data'])
+    assert len(o['data']) == n and all(0 <= x <= FP32_MAX for x in o['data'])
     return o['data']
 
 
@@ -75,6 +75,20 @@ rows = [
 expected = [330648.84, 447336.53, 331777.34, 165559.17]
 prices = validate(req(PATH + '/infer', payload(4, rows))[1], 4)
 assert all(abs(a - b) < 0.5 for a, b in zip(prices, expected)), prices
+# Include real rows alongside extremes: one extreme must not spoil the whole batch.
+limits = [3e38, 1e-38, FP32_MAX, -FP32_MAX, 2.0**-149, -(2.0**-149)]
+extremes = [SAMPLE]
+for limit in limits:
+    for column in range(8):
+        row = SAMPLE.copy()
+        row[column] = limit
+        extremes.append(row)
+extremes.extend([[FP32_MAX, 0, 2.0**-149, -FP32_MAX, 0, 0, 0, 0], SAMPLE])
+status, result = req(PATH + '/infer', payload(len(extremes), extremes))
+assert status == 200, result
+edge_prices = validate(result, len(extremes))
+assert edge_prices[0] == edge_prices[-1] == value
+assert edge_prices[1] == FP32_MAX
 for rooms in (0, -1):
     row = SAMPLE.copy()
     row[2] = rooms
@@ -82,7 +96,7 @@ for rooms in (0, -1):
 assert req(PATH + '/versions/1/infer', payload())[1] == r
 for p in ('/v2/models/unknown', PATH + '/versions/2', PATH + '/versions/2/ready'):
     assert req(p)[0] == 404
-for n in (1, 2, 17, 4096):
+for n in (1, 2, 17, 4096, 4097):
     print(f'Batch {n}', flush=True)
     start = time.perf_counter()
     a = req(PATH + '/infer', payload(n))
@@ -93,6 +107,19 @@ for n in (1, 2, 17, 4096):
     values = validate(a[1], n)
     assert all(abs(v - 330648.84) < 0.5 for v in values)
     print(f'  flat: {mid - start:.3f}s, nested: {end - mid:.3f}s', flush=True)
+# Distinct rows exercise all workers. Check ordering across chunk boundaries.
+n = 8192
+large = [[i / 1000, *SAMPLE[1:]] for i in range(n)]
+positions = [0, 2047, 2048, 4095, 4096, 6143, 6144, n - 1]
+control = validate(
+    req(PATH + '/infer', payload(len(positions), [large[i] for i in positions]))[1], len(positions)
+)
+start = time.perf_counter()
+status, result = req(PATH + '/infer', payload(n, large))
+assert status == 200, result
+prices = validate(result, n)
+assert [prices[i] for i in positions] == control
+print(f'Batch {n} distinct: {time.perf_counter() - start:.3f}s', flush=True)
 p = payload()
 p.pop('id')
 p['outputs'] = [{'name': 'price'}]
@@ -113,9 +140,11 @@ invalid = [
     payload(1, [True] + SAMPLE[1:]),
     payload(1, ['1'] + SAMPLE[1:]),
     payload(1, [float('nan')] + SAMPLE[1:]),
+    payload(1, [float('inf')] + SAMPLE[1:]),
+    payload(1, [-1e39] + SAMPLE[1:]),
     payload(1, [1e300] + SAMPLE[1:]),
     payload(2, [SAMPLE[:4], SAMPLE + SAMPLE[:4]]),
-    payload(4097, []),
+    payload(4097, SAMPLE * 4096),
 ]
 for key, value in [
     ('name', 'wrong'),

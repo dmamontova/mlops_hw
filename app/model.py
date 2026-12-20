@@ -29,6 +29,7 @@ FEATURES = [
 ENGINEERED = ['rooms_per_household', 'bedrooms_per_room', 'population_per_household']
 SAMPLE = [5, 30, 6, 1, 900, 2.5, 37, -122]
 N_FEATURES = len(FEATURES)
+FP32_MAX = float.fromhex('0x1.fffffep+127')
 
 
 def f32(value):
@@ -41,6 +42,13 @@ def f32(value):
     if not math.isfinite(result):
         raise ValueError('FP32 value must be finite')
     return result
+
+
+def computed_f32(value):
+    """Saturate computed values only. Input validation stays strict."""
+    if abs(value) > FP32_MAX:
+        return math.copysign(FP32_MAX, value)
+    return f32(value)
 
 
 def verified_bytes(path: Path):
@@ -83,11 +91,14 @@ class Model:
             row = list(row)
             row[2] = self.mean[2]
         features = [*row, row[2], row[3] / row[2], row[5]]
-        x = [f32((v - m) / s) for v, m, s in zip(features, self.mean, self.scale, strict=True)]
+        x = [
+            computed_f32((v - m) / s)
+            for v, m, s in zip(features, self.mean, self.scale, strict=True)
+        ]
         # ReLU on the hidden layers and a zero floor on the final price.
         for layer in self.layers:
             x = [max(0.0, math.sumprod(w, x) + b) for w, b in layer]
-        return f32(x[0] * self.unit)
+        return computed_f32(x[0] * self.unit)
 
     def predict(self, rows):
         return [self.predict_one(row) for row in rows]

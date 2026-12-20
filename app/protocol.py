@@ -2,7 +2,6 @@ import math
 
 from app.model import N_FEATURES, f32
 
-MAX_BATCH = 4096
 INPUT = {'name': 'features', 'datatype': 'FP32', 'shape': [-1, N_FEATURES]}
 OUTPUT = {'name': 'price', 'datatype': 'FP32', 'shape': [-1, 1]}
 
@@ -38,9 +37,9 @@ def parse(payload):
         or len(shape) != 2
         or any(type(i) is not int for i in shape)
         or shape[1] != N_FEATURES
-        or not 1 <= shape[0] <= MAX_BATCH
+        or shape[0] < 1
     ):
-        raise ValueError(f'Expected shape [N,{N_FEATURES}], 1 <= N <= {MAX_BATCH}')
+        raise ValueError(f'Expected shape [N,{N_FEATURES}], N >= 1')
     n = shape[0]
     data = x.get('data')
     if not isinstance(data, list):
