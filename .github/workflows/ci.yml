@@ -2,22 +2,44 @@ name: Build, test and publish OIP service
 on:
   push:
     branches: [main]
-    paths: ['app/**', 'scripts/**', 'tests/**', 'Dockerfile', 'requirements.txt', '.dockerignore']
+    paths: ['app/**', 'scripts/**', 'tests/**', 'Dockerfile', 'requirements.txt', '.dockerignore', '.github/workflows/ci.yml']
   pull_request:
-    paths: ['app/**', 'scripts/**', 'tests/**', 'Dockerfile', 'requirements.txt', '.dockerignore']
+    paths: ['app/**', 'scripts/**', 'tests/**', 'Dockerfile', 'requirements.txt', '.dockerignore', '.github/workflows/ci.yml']
   workflow_dispatch:
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: hw1-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
-  build-test-publish:
-    runs-on: ubuntu-latest
+  build-test:
+    name: Test linux/${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Build Linux amd64 image
-        run: docker build --platform linux/amd64 --label org.opencontainers.image.source=https://github.com/${{ github.repository }} -t hw1:ci .
+      - uses: actions/checkout@v6
+      - name: Build on the native architecture
+        run: |
+          test "$(docker version --format '{{.Server.Arch}}')" = "$ARCH"
+          docker build --platform "linux/$ARCH" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" -t hw1:ci .
+          test "$(docker image inspect hw1:ci --format '{{.Architecture}}')" = "$ARCH"
       - name: Check image size and dependencies
         run: |
           mkdir -p reports
@@ -51,58 +73,86 @@ jobs:
           docker rm -f hw1
           docker run -d --name hw1 --cpus=4 --memory=16g -p 127.0.0.1:8000:8000 hw1:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/v2/health/ready && break; sleep 1; done
-          python tests/check_http.py
+          python3 tests/check_http.py | tee reports/http.txt
       - name: Load test
         env:
           BENCHMARK_LIMITS: 4 CPU, 16 GiB RAM (Docker)
         run: |
-          python scripts/benchmark.py
+          python3 scripts/benchmark.py
           docker stats --no-stream hw1 > reports/docker-stats-after.txt
           cat reports/load.md >> "$GITHUB_STEP_SUMMARY"
       - name: Logs
         if: always()
         run: docker logs hw1 > reports/container.log 2>&1 || true
-      - name: Publish tested image
+      - name: Push the tested platform image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="ghcr.io/${GITHUB_REPOSITORY,,}:hw1-$GITHUB_RUN_ID-$ARCH"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag hw1:ci "$image:$GITHUB_SHA"
-          docker push "$image:$GITHUB_SHA"
-          docker buildx imagetools inspect --raw "$image:$GITHUB_SHA" > reports/registry-manifest.json
-          python - "$image" <<'PY' | tee reports/registry-size.txt
-          import json, subprocess, sys
-          from pathlib import Path
-          image = sys.argv[1]
-          manifest = json.loads(Path("reports/registry-manifest.json").read_text())
-          if "manifests" in manifest:
-              matches = [m for m in manifest["manifests"]
-                         if m.get("platform", {}).get("os") == "linux"
-                         and m.get("platform", {}).get("architecture") == "amd64"]
-              if len(matches) != 1:
-                  raise SystemExit("Expected exactly one linux/amd64 image manifest")
-              raw = subprocess.check_output(
-                  ["docker", "buildx", "imagetools", "inspect", "--raw",
-                   image + "@" + matches[0]["digest"]], text=True)
-              Path("reports/registry-platform-manifest.json").write_text(raw)
-              manifest = json.loads(raw)
-          size = sum(layer["size"] for layer in manifest["layers"]) + manifest["config"]["size"]
-          print(size)
-          if size >= 1_000_000_000:
-              raise SystemExit("Registry image exceeds size limit")
-          PY
-          docker tag hw1:ci "$image:latest"
-          docker push "$image:latest"
-          docker buildx imagetools inspect "$image:$GITHUB_SHA" | tee reports/registry-image.txt
-          # Verify public access without using the publishing credentials.
-          anonymous_config=$(mktemp -d)
-          DOCKER_CONFIG="$anonymous_config" docker pull --platform linux/amd64 "$image:$GITHUB_SHA"
-          rm -rf "$anonymous_config"
-      - uses: actions/upload-artifact@v4
+          docker tag hw1:ci "$tag"
+          docker push "$tag"
+          bash scripts/check_local.sh "$tag"
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: hw1-evidence
+          name: hw1-evidence-${{ matrix.arch }}
+          path: reports/
+          overwrite: true
+
+  publish:
+    name: Publish multi-architecture image
+    needs: build-test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Combine tested images under the commit tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$image:$GITHUB_SHA" \
+            "$image:hw1-$GITHUB_RUN_ID-amd64" "$image:hw1-$GITHUB_RUN_ID-arm64"
+      - name: Verify both manifests, sizes and public pulls
+        run: |
+          mkdir -p reports
+          docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" | tee reports/registry-image.txt
+          docker buildx imagetools inspect --raw "$IMAGE:$GITHUB_SHA" > reports/registry-manifest.json
+          python3 - <<'PY' | tee reports/registry-size.txt
+          import json, os, subprocess
+          from pathlib import Path
+          index = json.loads(Path("reports/registry-manifest.json").read_text())
+          images = [item for item in index["manifests"] if item.get("platform", {}).get("os") == "linux"]
+          if sorted(item["platform"]["architecture"] for item in images) != ["amd64", "arm64"]:
+              raise SystemExit("Expected one amd64 and one arm64 Linux image")
+          for item in images:
+              arch = item["platform"]["architecture"]
+              ref = os.environ["IMAGE"] + "@" + item["digest"]
+              raw = subprocess.check_output(["docker", "buildx", "imagetools", "inspect", "--raw", ref])
+              Path(f"reports/registry-{arch}.json").write_bytes(raw)
+              manifest = json.loads(raw)
+              size = sum(layer["size"] for layer in manifest["layers"]) + manifest["config"]["size"]
+              print(arch, size)
+              if size >= 1_000_000_000:
+                  raise SystemExit(f"{arch} exceeds size limit")
+          PY
+          anonymous_config=$(mktemp -d)
+          for arch in amd64 arm64; do
+            DOCKER_CONFIG="$anonymous_config" docker pull --platform "linux/$arch" "$IMAGE:$GITHUB_SHA"
+          done
+      - name: Publish the verified index as latest
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$GITHUB_SHA"
+          docker buildx imagetools inspect --raw "$IMAGE:latest" | cmp - reports/registry-manifest.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: hw1-registry
           path: reports/
           overwrite: true

@@ -4,6 +4,7 @@ import json
 import math
 import random
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -82,10 +83,16 @@ assert req(PATH + '/versions/1/infer', payload())[1] == r
 for p in ('/v2/models/unknown', PATH + '/versions/2', PATH + '/versions/2/ready'):
     assert req(p)[0] == 404
 for n in (1, 2, 17, 4096):
+    print(f'Batch {n}', flush=True)
+    start = time.perf_counter()
     a = req(PATH + '/infer', payload(n))
+    mid = time.perf_counter()
     b = req(PATH + '/infer', payload(n, [SAMPLE] * n))
+    end = time.perf_counter()
     assert a == b and a[0] == 200
-    validate(a[1], n)
+    values = validate(a[1], n)
+    assert all(abs(v - 330648.84) < 0.5 for v in values)
+    print(f'  flat: {mid - start:.3f}s, nested: {end - mid:.3f}s', flush=True)
 p = payload()
 p.pop('id')
 p['outputs'] = [{'name': 'price'}]
