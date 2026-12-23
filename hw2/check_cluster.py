@@ -54,6 +54,15 @@ if mode == 'service':
     assert m['inputs'][0]['shape'] == [-1, 8]
     actual, price = predict(host, name)
     assert actual == version and abs(price - 330648.84) < 0.5
+elif mode == 'feature':
+    case = json.loads(sys.argv[2])
+    expected = case[sys.argv[3]]
+    assert case['before'] != case['after']
+    assert case['key'] == 'feature:' + case['request']['parameters']['feature_id']
+    result = request('inference', '/v2/models/house-price/infer', case['request'])
+    output = next(o for o in result['outputs'] if o['name'] == case['output'])
+    assert output['data'] == expected, (output['data'], expected)
+    print('ConfigMap Redis prediction:', output['data'])
 elif mode == 'db':
     expected = int(sys.argv[2])
     direct = predict(income=expected)[1]

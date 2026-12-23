@@ -30,7 +30,8 @@ jobs:
         run: |
           mkdir -p hw2-reports
           v1=$(awk '$1 == "image:" {print $2; exit}' k8s/deployment.yaml)
-          v2=$(awk '$1 == "image:" {print $2; exit}' check.yaml)
+          v2=$(awk '$1 == "updateImage:" {print $2; exit}' check.yaml)
+          test -n "$v2" && test "$v2" = "$(awk '$1 == "UPDATE_IMAGE:" {print $2; exit}' k8s/configmap.yaml)"
           test "$v1" = "$(awk '$1 == "image:" {print $2; exit}' k8s/job.yaml)"
           echo "v1=$v1" >> "$GITHUB_OUTPUT"
           echo "v2=$v2" >> "$GITHUB_OUTPUT"

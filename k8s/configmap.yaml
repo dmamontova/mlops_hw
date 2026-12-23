@@ -5,3 +5,25 @@ metadata:
 data:
   MODEL_NAME: house-price
   MODEL_PATH: /models
+  UPDATE_IMAGE: ghcr.io/dmamontova/mlops_hw:hw2-mlp-v2@sha256:5bf3e441ed05e37206a8b3c480b22f687f6dc7de80225a3d45ae19d462f1176d
+  db.json: |-
+    {
+      "hostEnv": "DB_HOST",
+      "passwordEnv": "DB_PASSWORD",
+      "key": "feature:1",
+      "initial": "[5,30,6,1,900,2.5,37,-122]",
+      "changed": "[8,30,6,1,900,2.5,37,-122]",
+      "output": "price",
+      "before": [330648.84375],
+      "after": [447336.53125],
+      "request": {
+        "id": "hw2-db",
+        "parameters": {"feature_id": "1"},
+        "inputs": [{
+          "name": "features",
+          "datatype": "FP32",
+          "shape": [1, 8],
+          "data": [5, 30, 6, 1, 900, 2.5, 37, -122]
+        }]
+      }
+    }

@@ -1,22 +1,19 @@
 transport: http
 port: 8000
-request_path: examples/infer.json
-model_name: house-price
-extras:
-  rollout:
-    image: ghcr.io/dmamontova/mlops_hw:hw2-mlp-v2@sha256:5bf3e441ed05e37206a8b3c480b22f687f6dc7de80225a3d45ae19d462f1176d
-    version: "2"
-  hpa:
-    min_replicas: 2
-    max_replicas: 3
-  database:
-    type: redis
-    service: inference-features
-    port: 6379
-    secret: inference-db
-    username_key: username
-    password_key: password
-    request_path: examples/infer-db.json
-    feature_key: "feature:1"
-    initial_value: "[5,30,6,1,900,2.5,37,-122]"
-    updated_value: "[8,30,6,1,900,2.5,37,-122]"
+request: examples/infer.json
+container: inference
+updateImage: ghcr.io/dmamontova/mlops_hw:hw2-mlp-v2@sha256:5bf3e441ed05e37206a8b3c480b22f687f6dc7de80225a3d45ae19d462f1176d
+hpa: true
+db:
+  request: examples/infer-db.json
+  deployment: inference-features
+  container: redis
+  keys: [username, password]
+  mutate:
+    - sh
+    - -ec
+    - >-
+      REDISCLI_AUTH="$DB_PASSWORD" redis-cli --user "$DB_USER" SET feature:1 '[8,30,6,1,900,2.5,37,-122]'
+  output: price
+  before: [330648.84375]
+  after: [447336.53125]

@@ -8,7 +8,10 @@ k wait --for=condition=complete job/model-download --timeout=240s
 k rollout status deployment/inference --timeout=300s
 k rollout status deployment/inference-features --timeout=180s
 base_image=$(k get deployment inference -o jsonpath='{.spec.template.spec.containers[0].image}')
-rollout_image=$(awk '$1 == "image:" {print $2; exit}' check.yaml)
+rollout_image=$(k get configmap inference-config -o jsonpath='{.data.UPDATE_IMAGE}')
+test -n "$rollout_image"
+test "$rollout_image" = "$(awk '$1 == "updateImage:" {print $2; exit}' check.yaml)"
+db_case=$(k get configmap inference-config -o jsonpath='{.data.db\.json}')
 k run checker --image="$base_image" --restart=Never --command -- python -c 'import time; time.sleep(3600)'
 k wait --for=condition=Ready pod/checker --timeout=180s
 k cp hw2/check_cluster.py checker:/tmp/check_cluster.py
@@ -83,6 +86,8 @@ k rollout undo deployment/inference
 k rollout status deployment/inference --timeout=300s
 check_release house-price 1
 echo 'PASS: ConfigMap rename, rolling update and rollback'
+# Check the initial Redis user before rotating the Secret in this test namespace.
+check feature "$db_case" before
 # Verify changed credentials instead of relying on the example Secret.
 k patch secret inference-db --type merge -p '{"stringData":{"username":"temporary-check","password":"temporary-check-password"}}'
 k rollout restart deployment/inference-features deployment/inference
@@ -91,8 +96,10 @@ k rollout status deployment/inference --timeout=300s
 # Wait for the old replicas to exit before testing the rotated credentials.
 check_release house-price 1
 check db 5
+check feature "$db_case" before
 k exec deployment/inference-features -- sh -ec 'REDISCLI_AUTH="$DB_PASSWORD" redis-cli --user "$DB_USER" SET feature:1 "[8,30,6,1,900,2.5,37,-122]"'
 check db 8
+check feature "$db_case" after
 echo 'PASS: database credentials from Secret and changed features'
 for i in $(seq 1 60); do
   if k top pods -l app=inference >/dev/null 2>&1; then break; fi
